@@ -1,0 +1,430 @@
+//! Incremental workspace refresh: `atto-index update <root>`.
+//!
+//! 1. Walk `<root>` for `*.atto` (skipping `.git`, `target`, `node_modules`,
+//!    `.atto`).
+//! 2. Hash every source; size and mtime are advisory, not freshness proof.
+//! 3. Reuse unchanged content without writing stat metadata.
+//! 4. Changed units are compiled by `attoc --check <file> --index <facts>`
+//!    in parallel (`--jobs`), then published in one workspace transaction.
+//! 5. Units whose file disappeared are deleted (cascade).
+//!
+//! Nothing outside the changed units is rewritten.
+
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::time::{Instant, UNIX_EPOCH};
+use std::io::Read;
+use rusqlite::OptionalExtension;
+
+use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
+
+use crate::store::Store;
+use crate::{err, Result};
+
+/// One compiled unit: (facts file, attoc accepted?) or an error.
+type Compiled = std::result::Result<(PathBuf, bool), String>;
+
+pub struct UpdateOptions {
+    pub root: PathBuf,
+    pub attoc: PathBuf,
+    pub jobs: usize,
+    pub force: bool,
+    pub compiler_git_sha: Option<String>,
+}
+
+pub fn default_db(root: &Path) -> PathBuf {
+    root.join(".atto").join("index").join("static.sqlite")
+}
+
+/// `ATTOC` env var, else `attoc` on PATH.
+pub fn default_attoc() -> PathBuf {
+    std::env::var_os("ATTOC")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("attoc"))
+}
+
+pub fn hex_sha256(bytes: &[u8]) -> String {
+    let d = Sha256::digest(bytes);
+    d.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+pub struct FileStat {
+    pub rel: String,
+    pub abs: PathBuf,
+    pub size: i64,
+    pub mtime_ns: i64,
+}
+
+pub fn scan(root: &Path) -> Result<Vec<FileStat>> {
+    let mut out = Vec::new();
+    let mut stack = vec![root.to_path_buf()];
+    while let Some(dir) = stack.pop() {
+        let rd = std::fs::read_dir(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+        for entry in rd {
+            let entry = entry.map_err(err)?;
+            let path = entry.path();
+            let name = entry.file_name().to_string_lossy().to_string();
+            let ft = entry.file_type().map_err(err)?;
+            if ft.is_symlink() {
+                continue;
+            }
+            if ft.is_dir() {
+                if matches!(name.as_str(), ".git" | "target" | "node_modules" | ".atto") {
+                    continue;
+                }
+                stack.push(path);
+            } else if ft.is_file() && name.ends_with(".atto") {
+                let md = entry.metadata().map_err(err)?;
+                let mtime_ns = md
+                    .modified()
+                    .ok()
+                    .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+                    .map(|d| d.as_nanos() as i64)
+                    .unwrap_or(0);
+                let relative = path.strip_prefix(root).map_err(err)?;
+                let mut parts=Vec::new();
+                for part in relative.components(){
+                    let std::path::Component::Normal(name)=part else{return Err("invalid workspace-relative component".into());};
+                    let name=name.to_str().ok_or("non-UTF-8 workspace path")?;
+                    parts.push(name);
+                }
+                let rel=parts.join("/");
+                crate::facts::validate_unit_path(&rel)?;
+                out.push(FileStat {
+                    rel,
+                    abs: path,
+                    size: md.len() as i64,
+                    mtime_ns,
+                });
+            }
+        }
+    }
+    out.sort_by(|a, b| a.rel.cmp(&b.rel));
+    if out.windows(2).any(|pair|pair[0].rel==pair[1].rel){return Err("duplicate normalized workspace path".into());}
+    Ok(out)
+}
+
+fn resolve_attoc(path:&Path)->Result<PathBuf>{
+    if path.components().count()>1 || path.is_absolute(){return path.canonicalize().map_err(err);}
+    for dir in std::env::split_paths(&std::env::var_os("PATH").ok_or("PATH is not set")?){
+        let p=dir.join(path);
+        if p.is_file(){return p.canonicalize().map_err(err);}
+        #[cfg(windows)]
+        if p.with_extension("exe").is_file(){return p.with_extension("exe").canonicalize().map_err(err);}
+    }
+    Err("compiler not found; supply --attoc".into())
+}
+fn compiler_digest(path:&Path)->Result<String>{
+    let mut file=std::fs::File::open(path).map_err(err)?;
+    if !file.metadata().map_err(err)?.is_file(){return Err("compiler must be a regular file".into());}
+    let mut hasher=Sha256::new();let mut buffer=[0u8;65536];
+    loop{let n=file.read(&mut buffer).map_err(err)?;if n==0{break;}hasher.update(&buffer[..n]);}
+    Ok(format!("{:x}",hasher.finalize()))
+}
+const SOURCE_LIMIT:usize=16*1024*1024;
+const FACTS_LIMIT:usize=64*1024*1024;
+const PROBE_SOURCE:&str="fnc main(): int {\n  return 0;\n}\n";
+
+fn read_bounded(path:&Path,limit:usize)->Result<Vec<u8>>{
+    let file=std::fs::File::open(path).map_err(err)?;
+    if !file.metadata().map_err(err)?.is_file(){return Err("expected regular file".into());}
+    let mut bytes=Vec::new();
+    file.take((limit+1) as u64).read_to_end(&mut bytes).map_err(err)?;
+    if bytes.len()>limit{return Err(format!("{} exceeds input budget of {limit} bytes",path.display()));}
+    Ok(bytes)
+}
+fn read_facts(path:&Path)->Result<crate::facts::Unit>{
+    let bytes=read_bounded(path,FACTS_LIMIT)?;
+    let text=std::str::from_utf8(&bytes).map_err(err)?;
+    crate::facts::parse(text)
+}
+// This is the v1 CLI exit contract: code 1 is a semantic rejection,
+// not a generic nonzero process exit. Operational failures never publish.
+fn compiler_outcome(code:Option<i32>)->Result<bool>{
+    match code{Some(0)=>Ok(true),Some(1)=>Ok(false),_=>Err("compiler operational failure; no facts admitted".into())}
+}
+fn validate_probe(unit:&crate::facts::Unit,code:Option<i32>,git_sha:Option<&str>)->Result<()>{
+    if !compiler_outcome(code)? || unit.outcome!="accepted" || unit.diagnostic.is_some()
+        || unit.path!="probe.atto" || unit.sha256!=hex_sha256(PROBE_SOURCE.as_bytes())
+        || unit.compiler.trim().is_empty() || unit.compiler_version.trim().is_empty()
+        || !unit.records.iter().any(|r|r["kind"]=="function" && r["qname"]=="main")
+        || (git_sha.is_some() && unit.compiler_git_sha.as_deref()!=git_sha){
+        return Err("compiler identity probe facts do not match accepted probe source/revision".into());
+    }
+    Ok(())
+}
+/// Version string reported by the facts the given attoc writes, probed once.
+pub(crate) fn attoc_version(
+    attoc: &Path,
+    scratch: &Path,
+    git_sha: Option<&str>,
+) -> Result<crate::facts::Unit> {
+    let probe = scratch.join("probe.atto");
+    std::fs::write(&probe, PROBE_SOURCE).map_err(err)?;
+    let out = scratch.join("probe.jsonl");
+    let mut cmd = Command::new(attoc);
+    cmd.arg("--check").arg(&probe).arg("--index").arg(&out).arg("--index-unit").arg("probe.atto");
+    if let Some(sha) = git_sha {
+        cmd.arg("--compiler-git-sha").arg(sha);
+    }
+    let status = cmd.output().map_err(|e| {
+        format!(
+            "cannot run attoc '{}': {e} (set --attoc or ATTOC)",
+            attoc.display()
+        )
+    })?;
+    if !out.exists() {
+        return Err(format!(
+            "attoc '{}' does not support --index: {}",
+            attoc.display(),
+            String::from_utf8_lossy(&status.stderr).trim()
+        ));
+    }
+    let unit=read_facts(&out)?;
+    validate_probe(&unit,status.status.code(),git_sha)?;
+    Ok(unit)
+}
+
+pub fn update(store: &mut Store, opts: &UpdateOptions) -> Result<Value> {
+    let t0 = Instant::now();
+    let root = opts
+        .root
+        .canonicalize()
+        .map_err(|e| format!("{}: {e}", opts.root.display()))?;
+    let scratch = std::env::temp_dir().join(format!(
+        "atto-index-{}-{}",
+        std::process::id(),
+        t0.elapsed().as_nanos()
+    ));
+    std::fs::create_dir(&scratch).map_err(err)?;
+    let result = update_inner(store, opts, &root, &scratch, t0);
+    let _ = std::fs::remove_dir_all(&scratch);
+    result
+}
+
+fn update_inner(
+    store: &mut Store,
+    opts: &UpdateOptions,
+    root: &Path,
+    scratch: &Path,
+    t0: Instant,
+) -> Result<Value> {
+    let attoc=resolve_attoc(&opts.attoc)?;
+    let digest=compiler_digest(&attoc)?;
+    let identity = attoc_version(&attoc, scratch, opts.compiler_git_sha.as_deref())?;
+    let refresh_identity=json!({"profile":"closed-source-index-v1","compiler_binary_sha256":digest,
+        "compiler":identity.compiler,"compiler_version":identity.compiler_version,
+        "declared_git_sha":identity.compiler_git_sha,"workspace":root}).to_string();
+    let base = store.generation()?;
+    let prior:Option<String>=store.conn.query_row("SELECT value FROM meta WHERE key='refresh_identity_v1'",[],|r|r.get(0)).optional().map_err(err)?;
+    let same_identity=prior.as_deref()==Some(refresh_identity.as_str());
+    let files = scan(root)?;
+    let known: std::collections::BTreeMap<String, (String, String, String, Option<String>)> = {
+        let mut st = store
+            .conn
+            .prepare("SELECT path,sha256,compiler,compiler_version,compiler_git_sha FROM units")
+            .map_err(err)?;
+        let rows = st
+            .query_map([], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    (r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?),
+                ))
+            })
+            .map_err(err)?;
+        rows.collect::<rusqlite::Result<_>>().map_err(err)?
+    };
+    let mut todo: Vec<(&FileStat, Vec<u8>, String)> = Vec::new();
+    let mut unchanged = 0usize;
+    let mut manifest = std::collections::BTreeMap::new();
+    for f in &files {
+        let prior = known.get(&f.rel);
+        let bytes=read_bounded(&f.abs,SOURCE_LIMIT)?;
+        std::str::from_utf8(&bytes).map_err(err)?;
+        let sha = hex_sha256(&bytes);
+        manifest.insert(f.rel.clone(), sha.clone());
+        if !opts.force && same_identity {
+            if let Some((psha, compiler, version, revision)) = prior {
+                if psha == &sha
+                    && compiler == &identity.compiler
+                    && version == &identity.compiler_version
+                    && revision == &identity.compiler_git_sha
+                {
+                    unchanged += 1;
+                    continue;
+                }
+            }
+        }
+        todo.push((f, bytes, sha));
+    }
+    // Compile changed units in parallel; ingest serially (one writer).
+    let jobs = opts.jobs.max(1);
+    let results: Vec<Compiled> = {
+        let next = std::sync::atomic::AtomicUsize::new(0);
+        let slots: Vec<std::sync::Mutex<Option<Compiled>>> =
+            todo.iter().map(|_| std::sync::Mutex::new(None)).collect();
+        std::thread::scope(|sc| {
+            for _ in 0..jobs.min(todo.len().max(1)) {
+                sc.spawn(|| loop {
+                    let i = next.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    if i >= todo.len() {
+                        break;
+                    }
+                    let (f, _, _) = &todo[i];
+                    let out = scratch.join(format!("u{i}.jsonl"));
+                    let mut cmd = Command::new(&attoc);
+                    cmd.current_dir(root)
+                        .arg("--check")
+                        .arg(&f.rel)
+                        .arg("--index")
+                        .arg(&out)
+                        .arg("--index-unit")
+                        .arg(&f.rel);
+                    if let Some(sha) = &opts.compiler_git_sha {
+                        cmd.arg("--compiler-git-sha").arg(sha);
+                    }
+                    let r = match cmd.output() {
+                        Ok(o) if out.exists() => compiler_outcome(o.status.code()).map(|accepted|(out,accepted)),
+                        Ok(o) => Err(format!(
+                            "{}: attoc wrote no facts (exit {:?}): {}",
+                            f.rel,
+                            o.status.code(),
+                            String::from_utf8_lossy(&o.stderr).trim()
+                        )),
+                        Err(e) => Err(format!("{}: cannot run attoc: {e}", f.rel)),
+                    };
+                    *slots[i].lock().unwrap() = Some(r);
+                });
+            }
+        });
+        slots
+            .into_iter()
+            .map(|m| {
+                m.into_inner()
+                    .unwrap()
+                    .unwrap_or_else(|| Err("not run".into()))
+            })
+            .collect()
+    };
+    let mut prepared = Vec::new();
+    let mut reindexed = Vec::new();
+    for ((f, bytes, sha), r) in todo.iter().zip(results) {
+        let (facts, success) = r?;
+        let unit=read_facts(&facts)?;
+        if unit.path != f.rel
+            || unit.sha256 != *sha
+            || unit.compiler != identity.compiler
+            || unit.compiler_version != identity.compiler_version
+            || success != (unit.outcome == "accepted")
+            || unit.compiler_git_sha != identity.compiler_git_sha
+        {
+            return Err(format!(
+                "{}: compiler facts do not match source, identity or exit status (retry)",
+                f.rel
+            ));
+        }
+        let source = String::from_utf8(bytes.clone()).map_err(err)?;
+        prepared.push(crate::ingest::PreparedUnit {
+            unit,
+            source,
+            size: f.size,
+            mtime_ns: f.mtime_ns,
+        });
+        reindexed.push(json!({"unit": f.rel}));
+    }
+    // Recheck the manifest before publication; not an immutable filesystem snapshot.
+    let mut recheck = std::collections::BTreeMap::new();
+    for f in scan(root)? {
+        recheck.insert(f.rel, hex_sha256(&read_bounded(&f.abs,SOURCE_LIMIT)?));
+    }
+    if recheck != manifest {
+        return Err("workspace changed during refresh; retry".into());
+    }
+    let gone: Vec<String> = known
+        .keys()
+        .filter(|p| !manifest.contains_key(*p))
+        .cloned()
+        .collect();
+    if compiler_digest(&attoc)?!=digest{return Err("compiler changed during refresh; retry".into());}
+    let (rows, removed, generation) = crate::ingest::apply_refresh_with_identity(store,base,&prepared,&gone,Some(&refresh_identity))?;
+    Ok(json!({
+        "root": root.display().to_string(),
+        "compiler_version": identity.compiler_version,
+        "scanned": files.len(),
+        "unchanged": unchanged,
+        "reindexed": reindexed.len(),
+        "rows_written": rows,
+        "removed": removed,
+        "failed": [],
+        "units_reindexed": reindexed,
+        "generation": generation,
+        "elapsed_ms": t0.elapsed().as_millis() as u64,
+    }))
+}
+
+/// Units whose on-disk content hash no longer matches the index, plus missing and unindexed files.
+pub fn staleness(store: &Store, root: &Path) -> Result<Value> {
+    let files = scan(root)?;
+    let known: std::collections::BTreeMap<String, (String, i64, i64, String)> = store
+        .unit_inventory()?
+        .into_iter()
+        .map(|(p, s, z, m, v)| (p, (s, z, m, v)))
+        .collect();
+    let mut stale = Vec::new();
+    let mut unindexed = Vec::new();
+    for f in &files {
+        match known.get(&f.rel) {
+            None => unindexed.push(f.rel.clone()),
+            Some((sha, _, _, _)) => {
+                let bytes=read_bounded(&f.abs,SOURCE_LIMIT)?;
+                if hex_sha256(&bytes) != *sha {
+                    stale.push(f.rel.clone());
+                }
+            }
+        }
+    }
+    let on_disk: std::collections::BTreeSet<&str> = files.iter().map(|f| f.rel.as_str()).collect();
+    let missing: Vec<&String> = known
+        .keys()
+        .filter(|p| !on_disk.contains(p.as_str()))
+        .collect();
+    Ok(
+        json!({"fresh": stale.is_empty() && unindexed.is_empty() && missing.is_empty(),
+        "scope":"source content only; compiler/config identity requires update",
+        "stale": stale, "unindexed": unindexed, "missing": missing}),
+    )
+}
+
+#[cfg(test)]
+mod admission_tests{
+    use super::*;
+    #[test] fn only_semantic_rejection_exit_can_publish_rejected_facts(){
+        for code in -128..=255{
+            assert_eq!(compiler_outcome(Some(code)).ok(),match code{0=>Some(true),1=>Some(false),_=>None});
+        }
+        assert!(compiler_outcome(None).is_err());
+    }
+    #[test] fn probe_binds_path_hash_and_revision(){
+        let mut u=crate::facts::parse(include_str!("../tests/fixtures/pay.jsonl")).unwrap();
+        u.path="probe.atto".into();u.sha256=hex_sha256(PROBE_SOURCE.as_bytes());u.outcome="accepted".into();u.diagnostic=None;
+        u.compiler_git_sha=Some("a".repeat(40));
+        u.records=vec![json!({"kind":"function","qname":"main"})];
+        assert!(validate_probe(&u,Some(0),Some(&"a".repeat(40))).is_ok());
+        assert!(validate_probe(&u,Some(0),Some(&"b".repeat(40))).is_err());
+        assert!(validate_probe(&u,Some(1),None).is_err());
+        u.sha256="0".repeat(64);assert!(validate_probe(&u,Some(0),None).is_err());
+        u.sha256=hex_sha256(PROBE_SOURCE.as_bytes());u.path="other.atto".into();
+        assert!(validate_probe(&u,Some(0),None).is_err());
+        u.path="probe.atto".into();u.records.clear();assert!(validate_probe(&u,Some(0),None).is_err());
+    }
+    #[test] fn read_cap_is_checked_at_boundary(){
+        let dir=std::env::temp_dir().join(format!("atto-index-input-cap-{}",std::process::id()));
+        std::fs::create_dir(&dir).unwrap();let p=dir.join("data");
+        std::fs::write(&p,b"1234").unwrap();
+        assert_eq!(read_bounded(&p,4).unwrap(),b"1234");
+        assert!(read_bounded(&p,3).is_err());
+        assert!(read_bounded(&dir,10).is_err());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+}
