@@ -9,9 +9,9 @@ jobs:
       - name: Fetch exact public index commit
         run: |
           git init -q
-          git fetch --no-tags --depth=1 https://github.com/atto-lang/atto-index.rs.git d1a9bcaacf3daf24a5a57cc47266888482d4beba
+          git fetch --no-tags --depth=1 https://github.com/atto-lang/atto-index.rs.git 913dcaaca37a0395bf7a765e71f9b1dc6a8b08c6
           git checkout --detach FETCH_HEAD
-          test "$(git rev-parse HEAD)" = "d1a9bcaacf3daf24a5a57cc47266888482d4beba"
+          test "$(git rev-parse HEAD)" = "913dcaaca37a0395bf7a765e71f9b1dc6a8b08c6"
       - uses: dtolnay/rust-toolchain@stable
       - name: Diagnostic integration tests
         run: cargo test --locked --release --test diagnostic_live
@@ -163,3 +163,16 @@ jobs:
         run: |
           cargo build --release --locked
           python3 tools/test_web_db.py index target/release/atto-index
+
+  locked:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Fetch exact public index commit
+        run: |
+          git init -q
+          git fetch --no-tags --depth=1 https://github.com/atto-lang/atto-index.rs.git 913dcaaca37a0395bf7a765e71f9b1dc6a8b08c6
+          git checkout --detach FETCH_HEAD
+          test "$(git rev-parse HEAD)" = "913dcaaca37a0395bf7a765e71f9b1dc6a8b08c6"
+      - uses: dtolnay/rust-toolchain@stable
+      - run: cargo test --locked --release
+      - run: cargo test --manifest-path cli/Cargo.toml --locked --release
