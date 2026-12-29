@@ -9,9 +9,9 @@ jobs:
       - name: Fetch exact public index commit
         run: |
           git init -q
-          git fetch --no-tags --depth=1 https://github.com/atto-lang/atto-index.rs.git c4c86c041e28a15f89f2dbe2e2cb71998d756208
+          git fetch --no-tags --depth=1 https://github.com/atto-lang/atto-index.rs.git d9023b0425f64ae07718a8763042fc6ea42b2ad6
           git checkout --detach FETCH_HEAD
-          test "$(git rev-parse HEAD)" = "c4c86c041e28a15f89f2dbe2e2cb71998d756208"
+          test "$(git rev-parse HEAD)" = "d9023b0425f64ae07718a8763042fc6ea42b2ad6"
       - uses: dtolnay/rust-toolchain@stable
       - name: Web boundary model and browser asset
         run: |
@@ -85,7 +85,8 @@ jobs:
           printf '%s\n' unsat unsat unsat unsat sat sat | diff - /tmp/scalar-cfg-transitive-proof
           node formal/straightline_scalar_cfg_semantics.mjs
       - name: Real SQLite escape sidecar lifecycle
-        run: python3 tests/escape_sqlite_lifecycle.py
+        run: |
+          python3 tests/escape_sqlite_lifecycle.py
           node formal/ssa_dominance_model.mjs
           node tests/ssa-evidence-v1.test.mjs
           node tests/scalar-cfg-ssa-bridge.test.mjs
@@ -168,9 +169,9 @@ jobs:
       - name: Fetch exact public index commit
         run: |
           git init -q
-          git fetch --no-tags --depth=1 https://github.com/atto-lang/atto-index.rs.git c4c86c041e28a15f89f2dbe2e2cb71998d756208
+          git fetch --no-tags --depth=1 https://github.com/atto-lang/atto-index.rs.git d9023b0425f64ae07718a8763042fc6ea42b2ad6
           git checkout --detach FETCH_HEAD
-          test "$(git rev-parse HEAD)" = "c4c86c041e28a15f89f2dbe2e2cb71998d756208"
+          test "$(git rev-parse HEAD)" = "d9023b0425f64ae07718a8763042fc6ea42b2ad6"
       - uses: dtolnay/rust-toolchain@stable
       - run: cargo test --locked --release
       - run: cargo test --manifest-path cli/Cargo.toml --locked --release
