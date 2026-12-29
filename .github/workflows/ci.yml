@@ -9,9 +9,9 @@ jobs:
       - name: Fetch exact public index commit
         run: |
           git init -q
-          git fetch --no-tags --depth=1 https://github.com/atto-lang/atto-index.rs.git c56d728aafdb74c6a65227ee312d6ae2ee960682
+          git fetch --no-tags --depth=1 https://github.com/atto-lang/atto-index.rs.git ecbf67fff5ea8483b1fc53adb04d1c5be8d2a1f0
           git checkout --detach FETCH_HEAD
-          test "$(git rev-parse HEAD)" = "c56d728aafdb74c6a65227ee312d6ae2ee960682"
+          test "$(git rev-parse HEAD)" = "ecbf67fff5ea8483b1fc53adb04d1c5be8d2a1f0"
       - uses: dtolnay/rust-toolchain@stable
       - name: Web boundary model and browser asset
         run: |
@@ -169,9 +169,9 @@ jobs:
       - name: Fetch exact public index commit
         run: |
           git init -q
-          git fetch --no-tags --depth=1 https://github.com/atto-lang/atto-index.rs.git c56d728aafdb74c6a65227ee312d6ae2ee960682
+          git fetch --no-tags --depth=1 https://github.com/atto-lang/atto-index.rs.git ecbf67fff5ea8483b1fc53adb04d1c5be8d2a1f0
           git checkout --detach FETCH_HEAD
-          test "$(git rev-parse HEAD)" = "c56d728aafdb74c6a65227ee312d6ae2ee960682"
+          test "$(git rev-parse HEAD)" = "ecbf67fff5ea8483b1fc53adb04d1c5be8d2a1f0"
       - uses: dtolnay/rust-toolchain@stable
       - run: cargo test --locked --release
       - run: cargo test --manifest-path cli/Cargo.toml --locked --release
