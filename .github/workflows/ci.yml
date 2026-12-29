@@ -13,6 +13,8 @@ jobs:
           git checkout --detach FETCH_HEAD
           test "$(git rev-parse HEAD)" = "d1a9bcaacf3daf24a5a57cc47266888482d4beba"
       - uses: dtolnay/rust-toolchain@stable
+      - name: Diagnostic integration tests
+        run: cargo test --locked --release --test diagnostic_live
       - name: Web boundary model and browser asset
         run: |
           python3 tests/parity/vector_projection.py
