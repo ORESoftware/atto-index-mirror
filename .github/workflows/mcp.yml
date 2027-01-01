@@ -1,0 +1,46 @@
+name: Atto MCP public head qualification
+on: push
+permissions: {}
+jobs:
+  index_and_proxy:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    env:
+      CARGO_PROFILE_TEST_DEBUG: "0"
+      CARGO_PROFILE_DEV_DEBUG: "0"
+    steps:
+      - name: Verify public source revisions
+        run: |
+          git init -q i
+          git -C i fetch --depth=2 https://github.com/atto-lang/atto-index.rs.git 9bc97d588d9b634a9fc343b7a01e9c4e356d7dd1
+          git -C i checkout --detach FETCH_HEAD
+          test "$(git -C i rev-parse HEAD)" = "9bc97d588d9b634a9fc343b7a01e9c4e356d7dd1"
+          test "$(git -C i rev-parse HEAD^)" = "57019c7907922028c447b7dd47dabec9b9a1b2f0"
+          git -C i diff --check HEAD^ HEAD
+          git init -q m
+          git -C m fetch --depth=4 https://github.com/atto-lang/atto-tooling-mcp.rs.git 7a087c4779a46e009fd213afdf9c2fd1713475e9
+          git -C m checkout --detach FETCH_HEAD
+          test "$(git -C m rev-parse HEAD)" = "7a087c4779a46e009fd213afdf9c2fd1713475e9"
+          test "$(git -C m rev-parse HEAD~3)" = "afb1cf69632edaf38cc91e3892d79b4aa689bcda"
+          git -C m diff --check HEAD~3 HEAD
+      - name: Tooling tests
+        run: cargo test --manifest-path m/Cargo.toml
+      - name: Proxy to real AttoIndex
+        if: success() || failure()
+        run: |
+          cargo build --manifest-path i/Cargo.toml --bin atto-index
+          ATTO_INDEX="$PWD/i/target/debug/atto-index" cargo test --manifest-path m/Cargo.toml --test upstream -- --ignored
+  checker:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - name: Run borrow checker integration
+        run: |
+          git init -q b
+          git -C b fetch --depth=1 https://github.com/atto-lang/atto-borrow-checker.rs.git fe2da1355a4d8bf6d5f1460c19c81b3b1fb22165
+          git -C b checkout --detach fe2da1355a4d8bf6d5f1460c19c81b3b1fb22165
+          git init -q m
+          git -C m fetch --depth=1 https://github.com/atto-lang/atto-tooling-mcp.rs.git 7a087c4779a46e009fd213afdf9c2fd1713475e9
+          git -C m checkout --detach 7a087c4779a46e009fd213afdf9c2fd1713475e9
+          cargo build --manifest-path b/Cargo.toml --bin atto-borrow-check
+          ATTO_BORROW_CHECK="$PWD/b/target/debug/atto-borrow-check" cargo test --manifest-path m/Cargo.toml works_with_the_real_checker -- --ignored
