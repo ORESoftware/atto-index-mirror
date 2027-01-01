@@ -1,0 +1,21 @@
+name: Index verification
+on: push
+permissions: {}
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    env:
+      CARGO_PROFILE_TEST_DEBUG: "0"
+      CARGO_PROFILE_DEV_DEBUG: "0"
+    steps:
+      - name: Check public revisions
+        run: |
+          git init -q r2
+          git -C r2 fetch --depth=16 https://github.com/atto-lang/atto-debugger.rs.git 85efa16d94cfaafe348953013fc8763bf28ccccd
+          git -C r2 checkout --detach 85efa16d94cfaafe348953013fc8763bf28ccccd
+          git -C r2 diff --check 017c9fc18cbe1659d546a2c4d1da2fe5ce9c5c33 HEAD
+      - name: Suite 1
+        if: success() || failure()
+        run: |
+          cd r2 && cargo test --workspace --all-features --no-fail-fast
