@@ -1,0 +1,21 @@
+name: Index verification
+on: push
+permissions: {}
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    env:
+      CARGO_PROFILE_TEST_DEBUG: "0"
+      CARGO_PROFILE_DEV_DEBUG: "0"
+    steps:
+      - name: Check public revisions
+        run: |
+          git init -q r0
+          git -C r0 fetch --depth=16 https://github.com/atto-lang/atto-index.rs.git 16f6484e45fd41f7694e61dc3bd2388a1cbca727
+          git -C r0 checkout --detach 16f6484e45fd41f7694e61dc3bd2388a1cbca727
+          git -C r0 diff --check 57019c7907922028c447b7dd47dabec9b9a1b2f0 HEAD
+      - name: Suite 1
+        if: success() || failure()
+        run: |
+          cd r0 && cargo test --lib --no-fail-fast
