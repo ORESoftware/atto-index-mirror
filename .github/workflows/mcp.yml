@@ -1,0 +1,13 @@
+name: MCP runner check
+on: push
+permissions: {}
+jobs:
+  rust:
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - run: |
+          rustc --version
+          cargo --version
+          echo 'fn main() {}' | rustc - -o /tmp/probe
+          /tmp/probe
