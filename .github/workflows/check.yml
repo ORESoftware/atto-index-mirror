@@ -1,0 +1,45 @@
+name: Index verification
+on: push
+permissions: {}
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    env:
+      CARGO_PROFILE_TEST_DEBUG: "0"
+      CARGO_PROFILE_DEV_DEBUG: "0"
+    steps:
+      - name: Check public revisions
+        run: |
+          git init -q r0
+          git -C r0 fetch --depth=16 https://github.com/atto-lang/atto-index.rs.git 580d11945df8efe114768d336ab5c3fa34270ecb
+          git -C r0 checkout --detach 580d11945df8efe114768d336ab5c3fa34270ecb
+          git -C r0 diff --check 57019c7907922028c447b7dd47dabec9b9a1b2f0 HEAD
+          git init -q r1
+          git -C r1 fetch --depth=16 https://github.com/atto-lang/atto-tooling-mcp.rs.git 69772d2dc7230853326af843f4fecac0cbd2ebe3
+          git -C r1 checkout --detach 69772d2dc7230853326af843f4fecac0cbd2ebe3
+          git -C r1 diff --check afb1cf69632edaf38cc91e3892d79b4aa689bcda HEAD
+      - name: Suite 1
+        if: success() || failure()
+        run: |
+          cd r1 && cargo test --no-fail-fast
+      - name: Suite 2
+        if: success() || failure()
+        run: |
+          cd r0 && cargo build --bin atto-index
+      - name: Suite 3
+        if: success() || failure()
+        run: |
+          ATTO_INDEX="$PWD/r0/target/debug/atto-index" cargo test --manifest-path r1/Cargo.toml --test upstream -- --ignored
+      - name: Suite 4
+        if: success() || failure()
+        run: |
+          ATTO_INDEX="$PWD/r0/target/debug/atto-index" timeout 90 cargo test --manifest-path r1/Cargo.toml --test frame_mutations -- --ignored
+      - name: Suite 5
+        if: success() || failure()
+        run: |
+          git init -q checker
+          git -C checker fetch --depth=1 https://github.com/atto-lang/atto-borrow-checker.rs.git fe2da1355a4d8bf6d5f1460c19c81b3b1fb22165
+          git -C checker checkout --detach fe2da1355a4d8bf6d5f1460c19c81b3b1fb22165
+          cargo build --manifest-path checker/Cargo.toml --bin atto-borrow-check
+          ATTO_BORROW_CHECK="$PWD/checker/target/debug/atto-borrow-check" cargo test --manifest-path r1/Cargo.toml works_with_the_real_checker -- --ignored
