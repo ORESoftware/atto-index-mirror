@@ -1,0 +1,29 @@
+name: Index verification
+on: push
+permissions: {}
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    env:
+      CARGO_PROFILE_TEST_DEBUG: "0"
+      CARGO_PROFILE_DEV_DEBUG: "0"
+    steps:
+      - name: Check public revisions
+        run: |
+          git init -q r0
+          git -C r0 fetch --depth=16 https://github.com/atto-lang/atto-index.rs.git 580d11945df8efe114768d336ab5c3fa34270ecb
+          git -C r0 checkout --detach 580d11945df8efe114768d336ab5c3fa34270ecb
+          git -C r0 diff --check 57019c7907922028c447b7dd47dabec9b9a1b2f0 HEAD
+      - name: Suite 1
+        if: success() || failure()
+        run: |
+          cd r0 && cargo test --lib --locked
+      - name: Suite 2
+        if: success() || failure()
+        run: |
+          cd r0 && cargo test --manifest-path cli/Cargo.toml --locked
+      - name: Suite 3
+        if: success() || failure()
+        run: |
+          cd r0 && cargo build --locked && python3 tools/test_web_db.py index target/debug/atto-index
