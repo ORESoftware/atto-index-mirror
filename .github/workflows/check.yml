@@ -1,0 +1,32 @@
+name: Index observed
+on: push
+permissions:
+  contents: read
+jobs:
+  proxy:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    env:
+      CARGO_PROFILE_DEV_DEBUG: 0
+      CARGO_PROFILE_TEST_DEBUG: 0
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+          repository: atto-lang/atto-index.rs
+          ref: 4e7d51012af6869d1a1db7b8dd3f6a6f50f57af7
+          fetch-depth: 30
+      - run: git diff --check cce439a62fce6c9dcf5a8b1bc87956fadaf40e0b HEAD
+      - run: |
+          set -euo pipefail
+          work=$(mktemp -d)
+          trap 'rm -rf "$work"' EXIT
+          git init -q "$work/tooling"
+          git -C "$work/tooling" fetch --depth=1 https://github.com/atto-lang/atto-tooling-mcp.rs.git 69772d2dc7230853326af843f4fecac0cbd2ebe3
+          git -C "$work/tooling" checkout -q --detach FETCH_HEAD
+          export CARGO_TARGET_DIR="$work/build"
+          cargo build --locked --manifest-path "$work/tooling/Cargo.toml"
+          export ATTO_PROXY="$work/build/debug/atto-tooling-mcp" ATTO_SCALE=smoke
+          timeout 600 cargo test --locked --test qualification_clients -- --ignored --nocapture
+          cargo test --locked --test qualification_cases
+          ATTO_FILES=100 ATTO_COMPARE=1 cargo test --locked --test qualification_sweep -- --ignored --nocapture
