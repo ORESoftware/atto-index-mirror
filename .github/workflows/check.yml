@@ -1,0 +1,26 @@
+name: Index samehost
+on: push
+permissions:
+  contents: read
+jobs:
+  compare:
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    env:
+      CARGO_PROFILE_DEV_DEBUG: 0
+      CARGO_PROFILE_TEST_DEBUG: 0
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+          repository: atto-lang/atto-index.rs
+          ref: 890432617651f634a40f00c16420876cc5395b87
+          fetch-depth: 30
+      - run: git diff --check cce439a62fce6c9dcf5a8b1bc87956fadaf40e0b HEAD
+      - run: |
+          export ATTO_COMPARE=1
+          df -h .
+          cargo test --release --locked --test qualification_sweep --no-run
+          for size in 100000; do
+            ATTO_FILES="$size" /usr/bin/time -v cargo test --release --locked --test qualification_sweep -- --ignored --nocapture
+          done
