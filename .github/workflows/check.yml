@@ -1,0 +1,21 @@
+name: Index actorsites
+on: push
+permissions:
+  contents: read
+jobs:
+  chain:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    env:
+      CARGO_PROFILE_DEV_DEBUG: 0
+      CARGO_PROFILE_TEST_DEBUG: 0
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+          repository: atto-lang/atto-index.rs
+          ref: 19e6f47d6c25002399aa028f1e1fc69148b6ebf5
+          fetch-depth: 30
+      - run: git diff --check cce439a62fce6c9dcf5a8b1bc87956fadaf40e0b HEAD
+      - run: |
+          ATTO_SCALE=large ATTO_SEED=20270102 bash qualification/companions.sh
