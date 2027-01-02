@@ -1,0 +1,56 @@
+name: Index models
+on: push
+permissions:
+  contents: read
+jobs:
+  model:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    env:
+      CARGO_PROFILE_DEV_DEBUG: 0
+      CARGO_PROFILE_TEST_DEBUG: 0
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+          repository: atto-lang/atto-index.rs
+          ref: 79f4f671ec44c99aa61b69dfbdf8410487a26979
+          fetch-depth: 30
+      - run: git diff --check cce439a62fce6c9dcf5a8b1bc87956fadaf40e0b HEAD
+      - run: |
+          sudo apt-get update -qq && sudo apt-get install -y z3
+          bash qualification/check.sh models
+  loom:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    env:
+      CARGO_PROFILE_DEV_DEBUG: 0
+      CARGO_PROFILE_TEST_DEBUG: 0
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+          repository: atto-lang/atto-index.rs
+          ref: 79f4f671ec44c99aa61b69dfbdf8410487a26979
+          fetch-depth: 30
+      - run: git diff --check cce439a62fce6c9dcf5a8b1bc87956fadaf40e0b HEAD
+      - run: |
+          bash qualification/check.sh loom
+  kani:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    env:
+      CARGO_PROFILE_DEV_DEBUG: 0
+      CARGO_PROFILE_TEST_DEBUG: 0
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+          repository: atto-lang/atto-index.rs
+          ref: 79f4f671ec44c99aa61b69dfbdf8410487a26979
+          fetch-depth: 30
+      - run: git diff --check cce439a62fce6c9dcf5a8b1bc87956fadaf40e0b HEAD
+      - run: |
+          cargo install --locked kani-verifier
+          cargo kani setup
+          bash qualification/check.sh kani
