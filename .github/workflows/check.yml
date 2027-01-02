@@ -1,0 +1,15 @@
+name: Public index qualification
+on: push
+permissions: {}
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - run: |
+          git init -q r0
+          git -C r0 fetch --depth=10 https://github.com/atto-lang/atto-index.rs.git 642e31d4a4f0f00e62a449cb47b4398dcb53940f
+          git -C r0 checkout -q --detach 642e31d4a4f0f00e62a449cb47b4398dcb53940f
+          cd r0
+          git diff --check 28515dd8f6745df331b4b5cdff7b7c0ce4c2029a HEAD
+          ATTO_SCALE=large /usr/bin/time -v cargo test --locked --release --test qualification_load -- --ignored --nocapture
