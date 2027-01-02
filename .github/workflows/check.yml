@@ -1,0 +1,18 @@
+name: Public index qualification
+on: push
+permissions: {}
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - run: |
+          git init -q r0
+          git -C r0 fetch --depth=10 https://github.com/atto-lang/atto-index.rs.git 0827e5a02a34a2e553a4134ae34c38fcf7af1f80
+          git -C r0 checkout -q --detach 0827e5a02a34a2e553a4134ae34c38fcf7af1f80
+          cd r0
+          git diff --check 28515dd8f6745df331b4b5cdff7b7c0ce4c2029a HEAD
+          export ATTO_SEED=314159 ATTO_SCALE=large
+          sudo apt-get update -qq && sudo apt-get install -y z3
+          bash qualification/prove.sh
+          bash qualification/companions.sh
