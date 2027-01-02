@@ -1,0 +1,21 @@
+name: Index edits
+on: push
+permissions:
+  contents: read
+jobs:
+  churn:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    env:
+      CARGO_PROFILE_DEV_DEBUG: 0
+      CARGO_PROFILE_TEST_DEBUG: 0
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+          repository: atto-lang/atto-index.rs
+          ref: 54e16034004e93feb440e978e605fdc5ccb90bf2
+          fetch-depth: 30
+      - run: git diff --check cce439a62fce6c9dcf5a8b1bc87956fadaf40e0b HEAD
+      - run: |
+          ATTO_SCALE=large ATTO_SEED=314159 cargo test --locked --test qualification_churn -- --include-ignored --nocapture
