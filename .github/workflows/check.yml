@@ -1,0 +1,57 @@
+name: Query and MCP verification
+on: push
+permissions:
+  contents: read
+concurrency:
+  group: query-qualification-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
+env:
+  CARGO_PROFILE_DEV_DEBUG: 0
+  CARGO_PROFILE_TEST_DEBUG: 0
+  ATTO_SEED: ${{ inputs.seed || github.run_id }}
+  ATTO_SCALE: smoke
+  ATTO_FULL: ${{ github.event.schedule == '27 4 * * 0' || inputs.full || false }}
+  ATTO_P95_MS: ${{ inputs.p95_ms || '' }}
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        suite: ${{ fromJSON(inputs.pilot && '["model","kani","protocols","edits","sqlite","pilot"]' || '["model","kani","protocols","edits","sqlite"]') }}
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+          repository: atto-lang/atto-index.rs
+          ref: 6d8ef3bdd2e072f0cdec71a6ef1f49f3b2975414
+          fetch-depth: 40
+      - run: bash qualification/record.sh "${{ matrix.suite }}"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: verification-${{ matrix.suite }}-${{ github.run_attempt }}
+          path: verification-results/
+          retention-days: 30
+          if-no-files-found: error
+  browsers:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    env:
+      CARGO_PROFILE_DEV_DEBUG: 0
+      CARGO_PROFILE_TEST_DEBUG: 0
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+          repository: atto-lang/atto-index.rs
+          ref: 6d8ef3bdd2e072f0cdec71a6ef1f49f3b2975414
+          fetch-depth: 30
+      - run: git diff --check cce439a62fce6c9dcf5a8b1bc87956fadaf40e0b HEAD
+      - run: |
+          node tests/web_browser.test.js
+          cd tests/e2e-web
+          npm ci
+          npx playwright install --with-deps chromium firefox webkit > "$RUNNER_TEMP/install.log" 2>&1 || { tail -30 "$RUNNER_TEMP/install.log"; exit 1; }
+          node --test --test-concurrency=1 history.e2e.mjs console.e2e.mjs
