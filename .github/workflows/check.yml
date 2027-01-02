@@ -1,0 +1,37 @@
+name: Index cases
+on: push
+permissions:
+  contents: read
+jobs:
+  bench:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    env:
+      CARGO_PROFILE_DEV_DEBUG: 0
+      CARGO_PROFILE_TEST_DEBUG: 0
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+          repository: atto-lang/atto-index.rs
+          ref: 390633b06d6a87428c76d49e38d760a862679eec
+          fetch-depth: 30
+      - run: git diff --check cce439a62fce6c9dcf5a8b1bc87956fadaf40e0b HEAD
+      - run: |
+          cargo test --locked --test qualification_cases -- --nocapture
+  index:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    env:
+      CARGO_PROFILE_DEV_DEBUG: 0
+      CARGO_PROFILE_TEST_DEBUG: 0
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+          repository: atto-lang/atto-index.rs
+          ref: 390633b06d6a87428c76d49e38d760a862679eec
+          fetch-depth: 30
+      - run: git diff --check cce439a62fce6c9dcf5a8b1bc87956fadaf40e0b HEAD
+      - run: |
+          cargo test --locked --lib --no-fail-fast
